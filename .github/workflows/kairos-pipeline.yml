@@ -83,6 +83,11 @@ on:
         required: false
         type: string
         default: "kairos/v1.3.0"
+      base_ref:
+        description: "Rama base para checkout y para crear la rama/PR del worker (vacio = default branch, comportamiento actual)"
+        required: false
+        type: string
+        default: ""
     secrets:
       OPENCODE_AUTH:
         description: "JSON de ~/.local/share/opencode/auth.json (Zen, free tier)"
@@ -309,8 +314,18 @@ jobs:
       - name: Checkout
         if: >-
           steps.auth.outputs.valid == 'true' &&
-          env.MODE == 'chain'
+          env.MODE == 'chain' &&
+          inputs.base_ref == ''
         uses: actions/checkout@v4
+
+      - name: Checkout (base_ref)
+        if: >-
+          steps.auth.outputs.valid == 'true' &&
+          env.MODE == 'chain' &&
+          inputs.base_ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base_ref }}
 
       # ── Sync perfil del worker (versionado central) ──────────────────────
       # Los consumidores NO copian .opencode/ a mano: se toma del tag
@@ -405,6 +420,7 @@ jobs:
           AUTH_MODE: ${{ steps.auth.outputs.mode }}
           ISSUE_NUMBER: ${{ inputs.issue_number || github.event.issue.number }}
           EVENT_NAME: ${{ inputs.event_name }}
+          BASE_REF: ${{ inputs.base_ref }}
         run: |
           set -euo pipefail
 
@@ -426,6 +442,15 @@ jobs:
           fi
           issue_ctx="Issue objetivo: #${ISSUE_NUMBER} (reclamado por el job \`select\` del caller: label kairos:in-progress activo). Trabaja SOLO sobre ese issue: NO busques ni selecciones otros issues."
 
+          base_ctx="default branch del repo (sin base_ref explicito)"
+          base_instruction="Crea la rama kairos/<issue-num>-<slug> desde la default branch del repo."
+          pr_base_instruction="Abre el PR sin forzar --base (base por defecto del repo)."
+          if [ -n "${BASE_REF:-}" ]; then
+            base_ctx="${BASE_REF} (input base_ref explicito)"
+            base_instruction="Crea la rama kairos/<issue-num>-<slug> desde \`${BASE_REF}\` (base_ref explicito): basa el trabajo en esa rama, NO en la default branch."
+            pr_base_instruction="Abre el PR con \`--base ${BASE_REF}\` para que apunte a la rama base indicada."
+          fi
+
           prompt=$(cat <<EOF
           Eres el worker de CI de Kairos en una sesion atomica: sin memoria previa, el issue es tu memoria.
           El protocolo completo (ci-chain.md) esta cargado en tus instrucciones — seguelo al pie de la letra.
@@ -435,6 +460,7 @@ jobs:
           - Run: #${GITHUB_RUN_NUMBER} — ${run_url}
           - Evento: ${EVENT_NAME}
           - Modo auth (ya validado en el step 0): ${AUTH_MODE}
+          - Rama base: ${base_ctx}
           - ${issue_ctx}
 
           Operacion:
@@ -443,7 +469,7 @@ jobs:
           3. Anti-deriva: anclas a paths y lineas REALES verificadas contra el repo actual; cada resumen enlaza el comentario anterior.
           4. Anti-spam: sin nada reclamable o con comentario DONE local -> silencio, solo \$GITHUB_STEP_SUMMARY.
           5. Comentarios via gh CLI (GH_TOKEN ya esta en el entorno), MCP github o MCP circino.
-          6. Etapa 3: crea rama kairos/<issue-num>-<slug>, commits convencionales en la rama (sin force-push), push y abre PR con 'Closes #<issue>' en el body. NO mergear. Tests rojos -> reporte de fallos y STOP.
+          6. Etapa 3: ${base_instruction} ${pr_base_instruction} Commits convencionales en la rama (sin force-push), push y abre PR con 'Closes #<issue>' en el body. NO mergear. Tests rojos -> reporte de fallos y STOP.
           7. No agregues labels status:* y no remuevas kairos:ci salvo cierre (post-merge) de etapa 4 segun protocolo.
           EOF
           )
